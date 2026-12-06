@@ -186,4 +186,52 @@ describe('CurrencyScheduler', () => {
     releaseSlow();
     await runPromise;
   });
+
+  it('stamps task.lastRun with the tick start time so slow fetches do not drift the schedule', async () => {
+    jest.spyOn(logger, 'error').mockImplementation();
+    jest.spyOn(logger, 'log').mockImplementation();
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const slowSuccess = new ScheduledSource();
+    slowSuccess.fetchData.mockImplementation(async () => {
+      jest.advanceTimersByTime(20_000);
+      return { success: true };
+    });
+
+    class FailingSource {
+      fetchData = jest.fn().mockImplementation(async () => {
+        jest.advanceTimersByTime(20_000);
+        throw new Error('boom');
+      });
+    }
+    const slowFailure = new FailingSource();
+
+    CurrencyScheduler.getInstance().registerTask(
+      'KES',
+      slowSuccess as unknown as Source<string>,
+      '0 */5 * * * *',
+    );
+    CurrencyScheduler.getInstance().registerTask(
+      'NGN',
+      slowFailure as unknown as Source<string>,
+      '0 */5 * * * *',
+    );
+
+    const tickStart = new Date('2026-01-01T00:05:00.000Z');
+    jest.setSystemTime(tickStart);
+
+    const runPromise = scheduler.checkAndExecuteTasks();
+    await jest.advanceTimersByTimeAsync(1000);
+    await runPromise;
+
+    expect(scheduler.tasks[0].lastRun).toEqual(tickStart);
+    expect(scheduler.tasks[1].lastRun).toEqual(tickStart);
+
+    // Next cycle should fire exactly 5 minutes after tickStart, not 5m20s
+    jest.setSystemTime(new Date('2026-01-01T00:10:00.000Z'));
+    const nextRun = scheduler.checkAndExecuteTasks();
+    await jest.advanceTimersByTimeAsync(1000);
+    await nextRun;
+    expect(slowSuccess.fetchData).toHaveBeenCalledTimes(2);
+  });
 });

@@ -83,4 +83,24 @@ describe('usdc-usdt-peg', () => {
       jest.useRealTimers();
     }
   });
+
+  it('returns null once the stale peg exceeds the max age', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-11-09T12:00:00.000Z'));
+      get.mockResolvedValueOnce({
+        data: { bidPrice: '1.0010', askPrice: '1.0012' },
+      });
+
+      const initial = await getUsdcUsdtPeg();
+      expect(initial).not.toBeNull();
+
+      jest.advanceTimersByTime(5 * 60 * 1000 + 1);
+      get.mockRejectedValue(new Error('network error'));
+
+      expect(await getUsdcUsdtPeg()).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

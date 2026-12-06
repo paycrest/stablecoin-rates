@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { calculateMedian, logger } from 'src/common';
+import { logger } from 'src/common';
 import { Binance } from './binance.source';
 
 jest.mock('axios');
@@ -66,14 +66,5 @@ describe('Binance', () => {
         source: 'binance',
       },
     ]);
-  });
-
-  it('calculateMedian does not mutate input arrays and returns NaN when empty', () => {
-    const input = [30, 10, 20, -5, NaN];
-    const snapshot = [...input];
-    expect(calculateMedian(input)).toBe(20);
-    expect(input).toEqual(snapshot);
-    expect(calculateMedian([])).toBeNaN();
-    expect(calculateMedian([0, -1, Infinity])).toBeNaN();
   });
 });

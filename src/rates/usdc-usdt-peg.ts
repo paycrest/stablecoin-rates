@@ -18,7 +18,7 @@ export interface Peg {
 
 export const PEG_BAND: [number, number] = [0.99, 1.01];
 const CACHE_MS = 2 * 60 * 1000;
-const STALE_FALLBACK_MAX_AGE_MS = 25 * 60 * 1000;
+const STALE_FALLBACK_MAX_AGE_MS = 5 * 60 * 1000;
 const FAILURE_BACKOFF_MS = 15 * 1000;
 const TIMEOUT_MS = 5000;
 

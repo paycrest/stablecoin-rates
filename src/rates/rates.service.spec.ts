@@ -279,6 +279,25 @@ describe('RatesService', () => {
       expect(result).toEqual([]);
     });
 
+    it('keeps a stale peg timestamp and filters out derived USDC/NGN past the 30-minute max age', async () => {
+      pegSpy.mockResolvedValueOnce({
+        rate: 1.001,
+        source: 'binance',
+        fetchedAt: pegFetchedAt(4),
+      });
+      const withinAge = await serveUsdc([row('quidax', 1385, 1379, 1)]);
+      expect(withinAge).toHaveLength(1);
+      expect(withinAge[0].timestamp).toBe(minutesAgo(4).toISOString());
+
+      pegSpy.mockResolvedValueOnce({
+        rate: 1.001,
+        source: 'binance',
+        fetchedAt: pegFetchedAt(31),
+      });
+      const tooOld = await serveUsdc([row('quidax', 1385, 1379, 1)]);
+      expect(tooOld).toEqual([]);
+    });
+
     it('prefers a fresh direct USDC source', async () => {
       const result = await serveUsdc([
         row('quidax', 1390, 1380, 2, { stablecoin: 'USDC' }),

@@ -263,7 +263,7 @@ export class CurrencyScheduler {
           );
 
           // Process tasks for this source in batches
-          await this.executeBatch(sourceName, sourceTasks);
+          await this.executeBatch(sourceName, sourceTasks, now);
         }),
       );
 
@@ -324,7 +324,11 @@ export class CurrencyScheduler {
    * Execute a batch of tasks for a single source with parallel processing
    * Uses Promise.all for better throughput while respecting rate limits
    */
-  private async executeBatch(sourceName: string, tasks: ScheduledTask[]) {
+  private async executeBatch(
+    sourceName: string,
+    tasks: ScheduledTask[],
+    executionTime: Date = new Date(),
+  ) {
     const batchSize = 10; // Process 10 currencies at a time (increased from 5)
     const staggerDelayMs = 100; // 100ms stagger between parallel requests
 
@@ -344,8 +348,8 @@ export class CurrencyScheduler {
             // Execute the fetch
             const result = await task.source.fetchData(task.fiat);
 
-            // Update last run time after the attempt to avoid retry storms
-            task.lastRun = new Date();
+            // Stamp lastRun with the tick start time to avoid schedule drift
+            task.lastRun = executionTime;
 
             // fetchData reports failures through its return value rather than
             // by throwing, so the outcome must be checked before claiming success.
@@ -367,7 +371,7 @@ export class CurrencyScheduler {
               error,
             );
             // Still update lastRun to avoid retry storms
-            task.lastRun = new Date();
+            task.lastRun = executionTime;
           }
         }),
       );
