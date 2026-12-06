@@ -18,6 +18,8 @@ export interface Peg {
 
 export const PEG_BAND: [number, number] = [0.99, 1.01];
 const CACHE_MS = 2 * 60 * 1000;
+const STALE_FALLBACK_MAX_AGE_MS = 25 * 60 * 1000;
+const FAILURE_BACKOFF_MS = 15 * 1000;
 const TIMEOUT_MS = 5000;
 
 export function isPegInBand(rate: unknown): rate is number {
@@ -61,6 +63,7 @@ const PROVIDERS: { name: string; fetch: () => Promise<number | null> }[] = [
 
 let cached: Peg | null = null;
 let inFlight: Promise<Peg | null> | null = null;
+let lastFailureAt = 0;
 
 async function refresh(): Promise<Peg | null> {
   for (const provider of PROVIDERS) {
@@ -68,6 +71,7 @@ async function refresh(): Promise<Peg | null> {
       const rate = await provider.fetch();
       if (isPegInBand(rate)) {
         cached = { rate, source: provider.name, fetchedAt: Date.now() };
+        lastFailureAt = 0;
         return cached;
       }
       logger.warn(
@@ -79,26 +83,40 @@ async function refresh(): Promise<Peg | null> {
       );
     }
   }
+  lastFailureAt = Date.now();
   return null;
 }
 
 /**
  * Returns a recent in-band USDC/USDT peg, or null if none is available.
- * Cached for two minutes; concurrent callers share one fetch.
+ * Cached for two minutes; concurrent callers share one fetch, with a bounded
+ * stale-if-error fallback and short failure backoff when all providers fail.
  */
 export async function getUsdcUsdtPeg(): Promise<Peg | null> {
-  if (cached && Date.now() - cached.fetchedAt < CACHE_MS) return cached;
+  const now = Date.now();
+  if (cached && now - cached.fetchedAt < CACHE_MS) return cached;
+
+  const staleFallback =
+    cached && now - cached.fetchedAt < STALE_FALLBACK_MAX_AGE_MS
+      ? cached
+      : null;
+
+  if (lastFailureAt && now - lastFailureAt < FAILURE_BACKOFF_MS) {
+    return staleFallback;
+  }
+
   if (!inFlight) {
     inFlight = refresh().finally(() => {
       inFlight = null;
     });
   }
   const fresh = await inFlight;
-  return fresh ?? null;
+  return fresh ?? staleFallback;
 }
 
 /** Test helper. */
 export function resetUsdcUsdtPegCache() {
   cached = null;
   inFlight = null;
+  lastFailureAt = 0;
 }

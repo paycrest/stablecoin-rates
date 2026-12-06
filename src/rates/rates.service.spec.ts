@@ -191,6 +191,24 @@ describe('RatesService', () => {
     expect(result[0].sources).toEqual(['quidax']);
   });
 
+  it('handles rows with invalid updatedAt dates without throwing RangeError', async () => {
+    const result = await serve([
+      row('quidax', 1383, 1377.4, 0, { updatedAt: new Date('invalid') }),
+    ]);
+
+    expect(result).toEqual([
+      {
+        stablecoin: 'USDT',
+        fiat: 'NGN',
+        sources: ['quidax'],
+        buyRate: 1383,
+        sellRate: 1377.4,
+        timestamp: new Date(0).toISOString(),
+        stale: true,
+      },
+    ]);
+  });
+
   describe('derived USDC/NGN', () => {
     const pegFetchedAt = (minutes: number) => minutesAgo(minutes).getTime();
     let pegSpy: jest.SpyInstance;

@@ -135,4 +135,55 @@ describe('CurrencyScheduler', () => {
       );
     });
   });
+
+  it('converts 5-part hour cron expressions to minutes', () => {
+    const source = new ScheduledSource();
+    CurrencyScheduler.getInstance().registerTask(
+      'KES',
+      source as unknown as Source<string>,
+      '15 */5 * * *',
+    );
+    expect(scheduler.tasks[0].intervalMinutes).toBe(300);
+  });
+
+  it('executes distinct source groups concurrently so a slow source does not block fast sources', async () => {
+    let releaseSlow!: () => void;
+    const slowPromise = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    class SlowSource {
+      fetchData = jest.fn().mockImplementation(async () => {
+        await slowPromise;
+        return { success: true };
+      });
+    }
+    class FastSource {
+      fetchData = jest.fn().mockResolvedValue({ success: true });
+    }
+
+    const slow = new SlowSource();
+    const fast = new FastSource();
+
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    CurrencyScheduler.getInstance().registerTask(
+      'NGN',
+      slow as unknown as Source<string>,
+      '0 */5 * * * *',
+    );
+    CurrencyScheduler.getInstance().registerTask(
+      'NGN',
+      fast as unknown as Source<string>,
+      '0 */5 * * * *',
+    );
+
+    const runPromise = scheduler.checkAndExecuteTasks();
+    await jest.advanceTimersByTimeAsync(500);
+
+    expect(slow.fetchData).toHaveBeenCalledTimes(1);
+    expect(fast.fetchData).toHaveBeenCalledTimes(1);
+
+    releaseSlow();
+    await runPromise;
+  });
 });

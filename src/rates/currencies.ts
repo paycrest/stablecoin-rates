@@ -165,10 +165,10 @@ export class CurrencyScheduler {
         return parseInt(minuteMatch[1]);
       }
 
-      // Pattern like '15 */5 * * *'
+      // Pattern like '15 */5 * * *' (every N hours)
       const hourMatch = hourPart.match(/\*\/(\d+)/);
       if (hourMatch) {
-        return parseInt(hourMatch[1]);
+        return parseInt(hourMatch[1], 10) * 60;
       }
 
       // Pattern like '* * * * *' - every minute
@@ -246,25 +246,26 @@ export class CurrencyScheduler {
       // Group by source for efficient batching
       const sourceGroups = this.groupTasksBySource(dueTasks);
 
-      // Process each source group with staggering
+      // Process each source group concurrently with initial staggering so a slow source does not block others
       const sourceNames = Object.keys(sourceGroups);
 
-      for (let i = 0; i < sourceNames.length; i++) {
-        const sourceName = sourceNames[i];
-        const sourceTasks = sourceGroups[sourceName];
+      await Promise.all(
+        sourceNames.map(async (sourceName, i) => {
+          const sourceTasks = sourceGroups[sourceName];
 
-        // Stagger between different sources (500ms)
-        if (i > 0) {
-          await this.delay(500);
-        }
+          // Stagger between different sources (500ms)
+          if (i > 0) {
+            await this.delay(i * 500);
+          }
 
-        logger.debug(
-          `Processing ${sourceTasks.length} tasks for ${sourceName}`,
-        );
+          logger.debug(
+            `Processing ${sourceTasks.length} tasks for ${sourceName}`,
+          );
 
-        // Process tasks for this source in batches
-        await this.executeBatch(sourceName, sourceTasks, now);
-      }
+          // Process tasks for this source in batches
+          await this.executeBatch(sourceName, sourceTasks);
+        }),
+      );
 
       logger.log('Completed all due tasks');
     } catch (error) {
@@ -323,11 +324,7 @@ export class CurrencyScheduler {
    * Execute a batch of tasks for a single source with parallel processing
    * Uses Promise.all for better throughput while respecting rate limits
    */
-  private async executeBatch(
-    sourceName: string,
-    tasks: ScheduledTask[],
-    executionTime: Date,
-  ) {
+  private async executeBatch(sourceName: string, tasks: ScheduledTask[]) {
     const batchSize = 10; // Process 10 currencies at a time (increased from 5)
     const staggerDelayMs = 100; // 100ms stagger between parallel requests
 
@@ -348,7 +345,7 @@ export class CurrencyScheduler {
             const result = await task.source.fetchData(task.fiat);
 
             // Update last run time after the attempt to avoid retry storms
-            task.lastRun = executionTime;
+            task.lastRun = new Date();
 
             // fetchData reports failures through its return value rather than
             // by throwing, so the outcome must be checked before claiming success.
@@ -370,7 +367,7 @@ export class CurrencyScheduler {
               error,
             );
             // Still update lastRun to avoid retry storms
-            task.lastRun = executionTime;
+            task.lastRun = new Date();
           }
         }),
       );

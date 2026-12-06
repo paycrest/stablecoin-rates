@@ -47,12 +47,12 @@ export class Binance extends Source<'binance'> {
               this.fetchMarketData(stablecoin, fiat, 'SELL'),
             ]);
 
-            const buyRates = buyData.map((item: any) =>
-              parseFloat(item.adv.price),
-            );
-            const sellRates = sellData.map((item: any) =>
-              parseFloat(item.adv.price),
-            );
+            const buyRates = buyData
+              .map((item: any) => parseFloat(item?.adv?.price))
+              .filter((price: number) => Number.isFinite(price) && price > 0);
+            const sellRates = sellData
+              .map((item: any) => parseFloat(item?.adv?.price))
+              .filter((price: number) => Number.isFinite(price) && price > 0);
 
             if (buyRates.length === 0 || sellRates.length === 0) {
               logger.warn(
