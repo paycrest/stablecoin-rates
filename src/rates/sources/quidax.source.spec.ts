@@ -24,6 +24,8 @@ describe('Quidax', () => {
       expect(Quidax.toRates({ buy: '1400', sell: '1380' })).toBeNull();
       expect(Quidax.toRates({ buy: 'abc', sell: '1380' })).toBeNull();
       expect(Quidax.toRates({ buy: '0', sell: '0' })).toBeNull();
+      expect(Quidax.toRates({ buy: 'Infinity', sell: 'Infinity' })).toBeNull();
+      expect(Quidax.toRates({ buy: '-Infinity', sell: 'Infinity' })).toBeNull();
     });
   });
 
