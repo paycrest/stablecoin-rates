@@ -1,9 +1,16 @@
 import axios from 'axios';
 import { logger } from 'src/common';
-import { FawazExchangeApi, resetFawazCache } from './fawaz-exchange-api.source';
+import {
+  FawazExchangeApi,
+  getFawazFeedAgeDays,
+  resetFawazCache,
+} from './fawaz-exchange-api.source';
 
 jest.mock('axios');
 const mockedGet = axios.get as jest.Mock;
+
+// Feeds in tests that run on the real clock must be dated today to pass the freshness check.
+const TODAY = new Date().toISOString().slice(0, 10);
 
 describe('FawazExchangeApi', () => {
   let source: FawazExchangeApi;
@@ -28,14 +35,14 @@ describe('FawazExchangeApi', () => {
       if (url.endsWith('/usdt.json')) {
         return {
           data: {
-            date: '2026-11-09',
+            date: TODAY,
             usdt: { kes: 129.2, ghs: 15.8 },
           },
         };
       }
       return {
         data: {
-          date: '2026-11-09',
+          date: TODAY,
           usdc: { kes: 129.4, ghs: 15.9 },
         },
       };
@@ -57,14 +64,14 @@ describe('FawazExchangeApi', () => {
       if (url.endsWith('/usdt.json')) {
         return {
           data: {
-            date: '2026-11-09',
+            date: TODAY,
             usdt: { kes: NaN },
           },
         };
       }
       return {
         data: {
-          date: '2026-11-09',
+          date: TODAY,
           usdc: { kes: -12 },
         },
       };
@@ -125,10 +132,10 @@ describe('FawazExchangeApi', () => {
       .mockRejectedValueOnce(new Error('network error'))
       .mockRejectedValueOnce(new Error('network error'))
       .mockResolvedValueOnce({
-        data: { date: '2026-11-09', usdt: { kes: 129.2 } },
+        data: { date: TODAY, usdt: { kes: 129.2 } },
       })
       .mockResolvedValueOnce({
-        data: { date: '2026-11-09', usdc: { kes: 129.4 } },
+        data: { date: TODAY, usdc: { kes: 129.4 } },
       });
 
     const failed = await source.fetchData('KES');
@@ -139,5 +146,81 @@ describe('FawazExchangeApi', () => {
     expect(recovered.success).toBe(true);
     expect(mockedGet).toHaveBeenCalledTimes(4);
     expect(logData).toHaveBeenCalledTimes(1);
+  });
+  describe('feed freshness', () => {
+    const mockFeeds = (usdtDate: string, usdcDate: string) => {
+      mockedGet.mockImplementation(async (url: string) => {
+        if (url.endsWith('/usdt.json')) {
+          return { data: { date: usdtDate, usdt: { kes: 129.2 } } };
+        }
+        return { data: { date: usdcDate, usdc: { kes: 129.4 } } };
+      });
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.setSystemTime(new Date('2026-11-12T15:00:00.000Z'));
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('accepts a feed dated exactly two days ago', async () => {
+      mockFeeds('2026-11-10', '2026-11-10');
+
+      const res = await source.fetchData('KES');
+
+      expect(res.success).toBe(true);
+      expect(logData).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects feeds more than two days old instead of saving them as current', async () => {
+      mockFeeds('2026-11-09', '2026-11-09');
+
+      const res = await source.fetchData('KES');
+
+      expect(res.success).toBe(false);
+      expect(logData).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('Skipping stale or undated'),
+      );
+    });
+
+    it('keeps the fresh stablecoin when only one feed is stale', async () => {
+      mockFeeds('2026-11-01', '2026-11-12');
+
+      const res = await source.fetchData('KES');
+
+      expect(res.success).toBe(true);
+      expect(logData).toHaveBeenCalledWith([
+        expect.objectContaining({ stablecoin: 'USDC', date: '2026-11-12' }),
+      ]);
+    });
+
+    it('rejects malformed or far-future feed dates', async () => {
+      mockFeeds('12/11/2026', '2026-11-20');
+
+      const res = await source.fetchData('KES');
+
+      expect(res.success).toBe(false);
+      expect(logData).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getFawazFeedAgeDays', () => {
+    const now = Date.parse('2026-11-12T00:30:00.000Z');
+
+    it('counts whole UTC days', () => {
+      expect(getFawazFeedAgeDays('2026-11-12', now)).toBe(0);
+      expect(getFawazFeedAgeDays('2026-11-10', now)).toBe(2);
+      expect(getFawazFeedAgeDays('2026-11-13', now)).toBe(-1);
+    });
+
+    it('returns null for malformed dates', () => {
+      expect(getFawazFeedAgeDays('', now)).toBeNull();
+      expect(getFawazFeedAgeDays('2026-13-45', now)).toBeNull();
+      expect(getFawazFeedAgeDays('latest', now)).toBeNull();
+    });
   });
 });

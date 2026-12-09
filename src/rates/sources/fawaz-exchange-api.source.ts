@@ -12,8 +12,35 @@ interface FawazFeedEntry {
 }
 
 const FAWAZ_CACHE_TTL_MS = 5 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const feedCache = new Map<string, FawazFeedEntry>();
 const feedInFlight = new Map<string, Promise<FawazFeedEntry | null>>();
+
+/**
+ * The Fawaz feed is published once a day, so a feed dated more than this many
+ * UTC days ago means the upstream has stopped updating. `updatedAt` is
+ * refreshed on every save, so without this check a stale rate would look current.
+ */
+export const FAWAZ_MAX_FEED_AGE_DAYS = 2;
+
+/**
+ * Returns how many whole UTC days old a Fawaz feed date (YYYY-MM-DD) is,
+ * or null if the date is malformed.
+ */
+export function getFawazFeedAgeDays(
+  date: string,
+  now: number = Date.now(),
+): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return null;
+  }
+  const feedDay = Date.parse(`${date}T00:00:00.000Z`);
+  if (Number.isNaN(feedDay)) {
+    return null;
+  }
+  const today = Math.floor(now / DAY_MS) * DAY_MS;
+  return Math.round((today - feedDay) / DAY_MS);
+}
 
 export function resetFawazCache() {
   feedCache.clear();
@@ -108,6 +135,19 @@ export class FawazExchangeApi extends Source<'fawaz-exchange-api'> {
         try {
           const feed = await this.getFeed(stablecoin);
           if (!feed) {
+            continue;
+          }
+
+          const ageDays = getFawazFeedAgeDays(feed.date);
+          // Allow one day ahead for timezone skew; anything else is treated as unusable.
+          if (
+            ageDays === null ||
+            ageDays > FAWAZ_MAX_FEED_AGE_DAYS ||
+            ageDays < -1
+          ) {
+            logger.warn(
+              `Skipping stale or undated Fawaz Ahmed ${stablecoin} feed (date: ${feed.date}) for ${fiatCode}`,
+            );
             continue;
           }
 
