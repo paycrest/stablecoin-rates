@@ -41,7 +41,15 @@ export class Quidax extends Source<'quidax'> {
     const bid = parseFloat(ticker?.buy);
     const ask = parseFloat(ticker?.sell);
 
-    if (!(bid > 0) || !(ask > 0) || ask < bid) return null;
+    if (
+      !Number.isFinite(bid) ||
+      !Number.isFinite(ask) ||
+      !(bid > 0) ||
+      !(ask > 0) ||
+      ask < bid
+    ) {
+      return null;
+    }
 
     return { buyRate: ask, sellRate: bid };
   }

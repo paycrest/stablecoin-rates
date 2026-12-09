@@ -1,4 +1,5 @@
 import { config, DEFAULT_RATE_MAX_AGE_MINUTES, setupConfig } from './config';
+import { calculateMedian } from './index';
 
 describe('config RATE_MAX_AGE_MINUTES', () => {
   const original = { ...process.env };
@@ -29,5 +30,16 @@ describe('config RATE_MAX_AGE_MINUTES', () => {
     expect(await setupConfig()).toBeDefined();
     process.env.RATE_MAX_AGE_MINUTES = '0';
     expect(await setupConfig()).toBeDefined();
+  });
+});
+
+describe('calculateMedian', () => {
+  it('does not mutate input arrays and ignores non-finite or non-positive values', () => {
+    const input = [30, 10, 20, -5, NaN];
+    const snapshot = [...input];
+    expect(calculateMedian(input)).toBe(20);
+    expect(input).toEqual(snapshot);
+    expect(calculateMedian([])).toBeNaN();
+    expect(calculateMedian([0, -1, Infinity])).toBeNaN();
   });
 });
