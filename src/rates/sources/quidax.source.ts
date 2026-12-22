@@ -6,6 +6,26 @@ import { logger } from 'src/common';
 import { describeHttpResponse } from './http-diagnostics';
 import type { ServiceResponse } from '../../common/interfaces';
 
+type QuidaxTicker = { buy?: unknown; sell?: unknown };
+
+/**
+ * Quidax ticker endpoints, tried in order. app.quidax.io is kept only as a
+ * fallback: since 2026-12-18 its usdtngn book has been one-sided (sell "0.0"),
+ * while openapi.quidax.io serves a live two-sided book for the same market.
+ */
+const QUIDAX_HOSTS = [
+  {
+    name: 'openapi.quidax.io',
+    url: (market: string) =>
+      `https://openapi.quidax.io/exchange-open-api/api/v1/markets/tickers/${market}`,
+  },
+  {
+    name: 'app.quidax.io',
+    url: (market: string) =>
+      `https://app.quidax.io/api/v1/markets/tickers/${market}`,
+  },
+];
+
 /**
  * Represents the Quidax data source.
  * Extends the generic Source class with the unique source name 'quidax'.
@@ -22,6 +42,27 @@ export class Quidax extends Source<'quidax'> {
   static stablecoins: Stablecoin[] = ['USDT'];
 
   /**
+   * Parses a ticker price strictly: a finite number, or a string holding only a
+   * decimal number. Anything else (missing, empty, boolean, "12abc") is NaN.
+   */
+  private static parsePrice(value: unknown): number {
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(value)) {
+      return Number(value);
+    }
+    return NaN;
+  }
+
+  /**
+   * Finds the ticker in either Quidax response shape: openapi.quidax.io nests it
+   * under `data.<market>.ticker`, app.quidax.io under `data.ticker`.
+   */
+  static extractTicker(data: any, market: string): QuidaxTicker | null {
+    const ticker = data?.[market]?.ticker ?? data?.ticker;
+    return ticker && typeof ticker === 'object' ? ticker : null;
+  }
+
+  /**
    * Converts a Quidax ticker into this service's buy/sell convention.
    *
    * Quidax's ticker follows exchange order-book naming: `buy` is the best bid
@@ -32,28 +73,78 @@ export class Quidax extends Source<'quidax'> {
    * paid to buy the stablecoin (higher) and `sellRate` is the fiat received when
    * selling it (lower). The two columns are therefore swapped here.
    *
+   * Prices may be strings (app.quidax.io) or numbers (openapi.quidax.io).
+   *
    * @returns The rates, or null if they are invalid or the book is crossed.
    */
-  static toRates(ticker: {
-    buy: string;
-    sell: string;
-  }): { buyRate: number; sellRate: number } | null {
-    const bid = parseFloat(ticker?.buy);
-    const ask = parseFloat(ticker?.sell);
+  static toRates(
+    ticker: QuidaxTicker,
+  ): { buyRate: number; sellRate: number } | null {
+    const bid = Quidax.parsePrice(ticker?.buy);
+    const ask = Quidax.parsePrice(ticker?.sell);
 
-    if (!(bid > 0) || !(ask > 0) || ask < bid) return null;
+    if (
+      !Number.isFinite(bid) ||
+      !Number.isFinite(ask) ||
+      !(bid > 0) ||
+      !(ask > 0) ||
+      ask < bid
+    ) {
+      return null;
+    }
 
     return { buyRate: ask, sellRate: bid };
   }
 
   /**
-   * Returns the Quidax API endpoint URL for a given fiat currency.
-   *
-   * @param fiat - The fiat currency code.
-   * @returns The endpoint URL.
+   * Fetches one host and returns valid rates, or null (with a warning) if the
+   * host errors, answers unexpectedly, or has no usable two-sided ticker.
    */
-  private getEndpoint(fiat: string): string {
-    return `https://app.quidax.io/api/v1/markets/tickers/usdt${fiat.toLowerCase()}`;
+  private async fetchFromHost(
+    host: (typeof QUIDAX_HOSTS)[number],
+    market: string,
+    pair: string,
+  ): Promise<{ buyRate: number; sellRate: number } | null> {
+    try {
+      const response = await axios.get(host.url(market), {
+        timeout: 10000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; StablecoinRates/1.0)',
+        },
+        validateStatus: () => true,
+      });
+
+      const ticker =
+        response.status === HttpStatus.OK && response.data?.status === 'success'
+          ? Quidax.extractTicker(response.data?.data, market)
+          : null;
+
+      if (!ticker) {
+        logger.warn(
+          `Unexpected Quidax response for ${pair} from ${host.name}: ${JSON.stringify(
+            describeHttpResponse(response),
+          )}`,
+        );
+        return null;
+      }
+
+      const rates = Quidax.toRates(ticker);
+
+      if (!rates) {
+        logger.warn(
+          `Invalid rates for ${pair} on Quidax (${host.name}): buy=${ticker.buy} sell=${ticker.sell}`,
+        );
+        return null;
+      }
+
+      return rates;
+    } catch (error) {
+      logger.error(
+        `Error fetching ${pair} from Quidax (${host.name}):`,
+        error.message,
+      );
+      return null;
+    }
   }
 
   /**
@@ -67,52 +158,21 @@ export class Quidax extends Source<'quidax'> {
       // Use the request queue to prevent rate limiting
       const result = await this.queuedRequest(async () => {
         const promises = Quidax.stablecoins.map(async (stablecoin) => {
-          try {
-            const url = this.getEndpoint(fiat);
-            const response = await axios.get(url, {
-              timeout: 10000,
-              headers: {
-                'User-Agent': 'Mozilla/5.0 (compatible; StablecoinRates/1.0)',
-              },
-              validateStatus: () => true,
-            });
+          const market = `${stablecoin.toLowerCase()}${fiat.toLowerCase()}`;
+          const pair = `${stablecoin}/${fiat}`;
 
-            if (
-              response.status !== HttpStatus.OK ||
-              response.data?.status !== 'success' ||
-              !response.data?.data?.ticker
-            ) {
-              logger.warn(
-                `Unexpected Quidax response for ${stablecoin}/${fiat}: ${JSON.stringify(
-                  describeHttpResponse(response),
-                )}`,
-              );
-              return null;
+          for (const host of QUIDAX_HOSTS) {
+            const rates = await this.fetchFromHost(host, market, pair);
+            if (rates) {
+              return {
+                fiat,
+                stablecoin,
+                ...rates,
+                source: Quidax.sourceName,
+              };
             }
-
-            const { ticker } = response.data.data;
-            const rates = Quidax.toRates(ticker);
-
-            if (!rates) {
-              logger.warn(
-                `Invalid rates for ${stablecoin}/${fiat} on Quidax: buy=${ticker.buy} sell=${ticker.sell}`,
-              );
-              return null;
-            }
-
-            return {
-              fiat,
-              stablecoin,
-              ...rates,
-              source: Quidax.sourceName,
-            };
-          } catch (error) {
-            logger.error(
-              `Error fetching ${stablecoin}/${fiat} from Quidax:`,
-              error.message,
-            );
-            return null;
           }
+          return null;
         });
 
         return Promise.all(promises);
