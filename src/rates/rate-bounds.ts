@@ -15,15 +15,14 @@ export function isRateInBounds(
   buyRate: number | null | undefined,
   sellRate: number | null | undefined,
 ): boolean {
+  const isPositiveFinite = (rate: number | null | undefined): rate is number =>
+    typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
+  if (!isPositiveFinite(buyRate) || !isPositiveFinite(sellRate)) return false;
+
   const bounds = FIAT_RATE_BOUNDS[fiat?.toUpperCase()];
   if (!bounds) return true;
   const [min, max] = bounds;
-  const ok = (rate: number | null | undefined) =>
-    typeof rate === 'number' &&
-    Number.isFinite(rate) &&
-    rate >= min &&
-    rate <= max;
-  return ok(buyRate) && ok(sellRate);
+  return buyRate >= min && buyRate <= max && sellRate >= min && sellRate <= max;
 }
 
 export function warnOutOfBounds(
@@ -34,8 +33,9 @@ export function warnOutOfBounds(
   buyRate: unknown,
   sellRate: unknown,
 ) {
-  const [min, max] = FIAT_RATE_BOUNDS[fiat.toUpperCase()] ?? [];
+  const bounds = FIAT_RATE_BOUNDS[fiat?.toUpperCase()];
+  const allowed = bounds ? `${bounds[0]}-${bounds[1]}` : '> 0';
   logger.warn(
-    `${context}: rejecting implausible ${stablecoin}/${fiat} rate from ${source} (buy=${buyRate} sell=${sellRate}, allowed ${min}-${max})`,
+    `${context}: rejecting implausible ${stablecoin}/${fiat} rate from ${source} (buy=${buyRate} sell=${sellRate}, allowed ${allowed})`,
   );
 }

@@ -5,19 +5,21 @@ import { isSourceDisabled } from '../source-policy';
 import type { Stablecoin } from '../dto/get-rates.dto';
 import type { ServiceResponse } from '../../common/interfaces';
 
-// Request queue to prevent rate limiting
+// Request queue to prevent rate limiting, isolated per source
 class RequestQueue {
-  private static instance: RequestQueue;
+  private static instances = new Map<string, RequestQueue>();
   private queue: Array<() => Promise<any>> = [];
   private processing = false;
   private lastRequestTime = 0;
   private minDelayBetweenRequests = 2000; // 2 seconds between requests
 
-  static getInstance(): RequestQueue {
-    if (!RequestQueue.instance) {
-      RequestQueue.instance = new RequestQueue();
+  static getInstance(key = 'default'): RequestQueue {
+    let instance = RequestQueue.instances.get(key);
+    if (!instance) {
+      instance = new RequestQueue();
+      RequestQueue.instances.set(key, instance);
     }
-    return RequestQueue.instance;
+    return instance;
   }
 
   async addRequest<T>(requestFn: () => Promise<T>): Promise<T> {
@@ -85,14 +87,14 @@ export abstract class Source<S extends string> {
   abstract fetchData(fiat: string): Promise<ServiceResponse>;
 
   protected async queuedRequest<R>(requestFn: () => Promise<R>): Promise<R> {
-    const queue = RequestQueue.getInstance();
+    const queue = RequestQueue.getInstance(this.constructor.name);
     return queue.addRequest(requestFn);
   }
 
   /**
    * Logs the provided market rate data to the database.
    *
-   * The method iterates over the array of data objects, converts the stablecoin value to uppercase,
+   * The method iterates over the array of data objects, normalizes currency codes to uppercase,
    * and then attempts to find an existing record in the database for the given fiat, stablecoin, and source.
    * If an existing record is found, it is updated; otherwise, a new record is created.
    *
@@ -114,11 +116,10 @@ export abstract class Source<S extends string> {
     for (const record of data) {
       const normalized = {
         ...record,
+        fiat: record.fiat.toUpperCase(),
         stablecoin: record.stablecoin.toUpperCase(),
       };
       const { fiat, stablecoin, source, buyRate, sellRate } = normalized;
-
-      if (!buyRate && !sellRate) continue;
 
       if (isSourceDisabled(fiat, source)) {
         logger.warn(`save: ${source} is disabled for ${fiat}; not saving`);

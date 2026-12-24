@@ -191,6 +191,24 @@ describe('RatesService', () => {
     expect(result[0].sources).toEqual(['quidax']);
   });
 
+  it('handles rows with invalid updatedAt dates without throwing RangeError', async () => {
+    const result = await serve([
+      row('quidax', 1383, 1377.4, 0, { updatedAt: new Date('invalid') }),
+    ]);
+
+    expect(result).toEqual([
+      {
+        stablecoin: 'USDT',
+        fiat: 'NGN',
+        sources: ['quidax'],
+        buyRate: 1383,
+        sellRate: 1377.4,
+        timestamp: new Date(0).toISOString(),
+        stale: true,
+      },
+    ]);
+  });
+
   describe('derived USDC/NGN', () => {
     const pegFetchedAt = (minutes: number) => minutesAgo(minutes).getTime();
     let pegSpy: jest.SpyInstance;
@@ -259,6 +277,25 @@ describe('RatesService', () => {
       pegSpy.mockResolvedValue(null);
       const result = await serveUsdc([row('quidax', 1385, 1379, 3)]);
       expect(result).toEqual([]);
+    });
+
+    it('keeps a stale peg timestamp and filters out derived USDC/NGN past the 30-minute max age', async () => {
+      pegSpy.mockResolvedValueOnce({
+        rate: 1.001,
+        source: 'binance',
+        fetchedAt: pegFetchedAt(4),
+      });
+      const withinAge = await serveUsdc([row('quidax', 1385, 1379, 1)]);
+      expect(withinAge).toHaveLength(1);
+      expect(withinAge[0].timestamp).toBe(minutesAgo(4).toISOString());
+
+      pegSpy.mockResolvedValueOnce({
+        rate: 1.001,
+        source: 'binance',
+        fetchedAt: pegFetchedAt(31),
+      });
+      const tooOld = await serveUsdc([row('quidax', 1385, 1379, 1)]);
+      expect(tooOld).toEqual([]);
     });
 
     it('prefers a fresh direct USDC source', async () => {

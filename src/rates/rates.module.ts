@@ -1,4 +1,4 @@
-import { Module, OnModuleInit } from '@nestjs/common';
+import { Module, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as currencies from './currencies';
 import { RatesController } from './rates.controller';
 import { RatesService } from './rates.service';
@@ -10,7 +10,7 @@ import { logger } from 'src/common';
   providers: [RatesService],
   controllers: [RatesController],
 })
-export class RatesModule implements OnModuleInit {
+export class RatesModule implements OnModuleInit, OnModuleDestroy {
   /**
    * Initialize all currency instances and start the centralized scheduler
    */
@@ -46,5 +46,9 @@ export class RatesModule implements OnModuleInit {
     // Start the centralized scheduler
     Currency.startScheduler();
     logger.log('Currency scheduler started');
+  }
+
+  onModuleDestroy() {
+    Currency.stopScheduler();
   }
 }

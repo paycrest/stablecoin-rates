@@ -5,6 +5,21 @@ import { Source } from './source';
 import { logger } from 'src/common';
 import type { ServiceResponse } from '../../common/interfaces';
 
+interface FawazFeedEntry {
+  date: string;
+  rates: Record<string, unknown>;
+  fetchedAt: number;
+}
+
+const FAWAZ_CACHE_TTL_MS = 5 * 60 * 1000;
+const feedCache = new Map<string, FawazFeedEntry>();
+const feedInFlight = new Map<string, Promise<FawazFeedEntry | null>>();
+
+export function resetFawazCache() {
+  feedCache.clear();
+  feedInFlight.clear();
+}
+
 /**
  * Represents the Fawaz Exchange Api data source.
  * Extends the generic Source class with the unique source name 'fawaz-exchange-api'.
@@ -21,10 +36,60 @@ export class FawazExchangeApi extends Source<'fawaz-exchange-api'> {
   static stablecoins: Stablecoin[] = ['USDT', 'USDC'];
 
   /**
-   * Returns the Fawaz Ahmed currency API endpoint URL for USDT.
+   * Returns the Fawaz Ahmed currency API endpoint URL for a stablecoin.
    */
   private getEndpoint(stablecoin: Stablecoin): string {
     return `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/${stablecoin.toLowerCase()}.json`;
+  }
+
+  private async getFeed(
+    stablecoin: Stablecoin,
+  ): Promise<FawazFeedEntry | null> {
+    const key = stablecoin.toLowerCase();
+    const cached = feedCache.get(key);
+    if (cached && Date.now() - cached.fetchedAt < FAWAZ_CACHE_TTL_MS) {
+      return cached;
+    }
+
+    const existing = feedInFlight.get(key);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = (async (): Promise<FawazFeedEntry | null> => {
+      const endpoint = this.getEndpoint(stablecoin);
+      const response = await axios.get(endpoint, { timeout: 10000 });
+
+      if (!response.data || typeof response.data !== 'object') {
+        logger.warn(
+          `Invalid response structure from Fawaz Ahmed API for ${stablecoin}`,
+        );
+        return null;
+      }
+
+      const { date } = response.data;
+      const ratesObj = response.data[key];
+
+      if (!date || !ratesObj || typeof ratesObj !== 'object') {
+        logger.warn(
+          `Missing date or rates in response from Fawaz Ahmed API for ${stablecoin}`,
+        );
+        return null;
+      }
+
+      const entry: FawazFeedEntry = {
+        date: String(date),
+        rates: ratesObj as Record<string, unknown>,
+        fetchedAt: Date.now(),
+      };
+      feedCache.set(key, entry);
+      return entry;
+    })().finally(() => {
+      feedInFlight.delete(key);
+    });
+
+    feedInFlight.set(key, promise);
+    return promise;
   }
 
   /**
@@ -40,30 +105,16 @@ export class FawazExchangeApi extends Source<'fawaz-exchange-api'> {
       const fiatCodeUpper = fiat.toUpperCase();
       const results = [];
       for (const stablecoin of FawazExchangeApi.stablecoins) {
-        const endpoint = this.getEndpoint(stablecoin);
         try {
-          const response = await axios.get(endpoint, { timeout: 10000 });
-
-          if (!response.data || typeof response.data !== 'object') {
-            logger.warn(
-              `Invalid response structure from Fawaz Ahmed API for ${stablecoin}`,
-            );
+          const feed = await this.getFeed(stablecoin);
+          if (!feed) {
             continue;
           }
 
-          const { date } = response.data;
-          const ratesObj = response.data[stablecoin.toLowerCase()];
-
-          if (!date) {
+          const rate = feed.rates[fiatCode];
+          if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
             logger.warn(
-              `Missing date in response from Fawaz Ahmed API for ${stablecoin}`,
-            );
-            continue;
-          }
-          const rate = ratesObj ? ratesObj[fiatCode] : undefined;
-          if (!rate) {
-            logger.warn(
-              `No rate found for ${stablecoin}/${fiatCode} from Fawaz Ahmed API`,
+              `No valid rate found for ${stablecoin}/${fiatCode} from Fawaz Ahmed API`,
             );
             continue;
           }
@@ -73,7 +124,7 @@ export class FawazExchangeApi extends Source<'fawaz-exchange-api'> {
             buyRate: rate,
             sellRate: rate,
             source: FawazExchangeApi.sourceName,
-            date,
+            date: feed.date,
           });
         } catch (error) {
           logger.error(

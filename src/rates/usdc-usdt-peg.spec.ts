@@ -49,4 +49,58 @@ describe('usdc-usdt-peg', () => {
       .mockResolvedValueOnce({ data: { usdc: { usdt: 0.95 } } });
     expect(await getUsdcUsdtPeg()).toBeNull();
   });
+
+  it('serves bounded stale-if-error peg with failure backoff when providers fail after expiry', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-11-09T12:00:00.000Z'));
+      get.mockResolvedValueOnce({
+        data: { bidPrice: '1.0010', askPrice: '1.0012' },
+      });
+
+      const initial = await getUsdcUsdtPeg();
+      expect(initial?.fetchedAt).toBe(
+        new Date('2026-11-09T12:00:00.000Z').getTime(),
+      );
+
+      jest.advanceTimersByTime(3 * 60 * 1000);
+      get.mockRejectedValue(new Error('network error'));
+
+      const stale1 = await getUsdcUsdtPeg();
+      expect(stale1).toEqual(initial);
+      const callsAfterFirstFailure = get.mock.calls.length;
+
+      jest.advanceTimersByTime(5 * 1000);
+      const stale2 = await getUsdcUsdtPeg();
+      expect(stale2).toEqual(initial);
+      expect(get.mock.calls.length).toBe(callsAfterFirstFailure);
+
+      jest.advanceTimersByTime(11 * 1000);
+      const stale3 = await getUsdcUsdtPeg();
+      expect(stale3).toEqual(initial);
+      expect(get.mock.calls.length).toBeGreaterThan(callsAfterFirstFailure);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns null once the stale peg exceeds the max age', async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date('2026-11-09T12:00:00.000Z'));
+      get.mockResolvedValueOnce({
+        data: { bidPrice: '1.0010', askPrice: '1.0012' },
+      });
+
+      const initial = await getUsdcUsdtPeg();
+      expect(initial).not.toBeNull();
+
+      jest.advanceTimersByTime(5 * 60 * 1000 + 1);
+      get.mockRejectedValue(new Error('network error'));
+
+      expect(await getUsdcUsdtPeg()).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

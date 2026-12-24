@@ -207,8 +207,11 @@ export class RatesService {
         }
 
         const pair = `${fiat}-${filteredItems[0].stablecoin}`;
-        const updatedAtMs = (item: Rate) =>
-          item.updatedAt ? new Date(item.updatedAt).getTime() : 0;
+        const updatedAtMs = (item: Rate) => {
+          if (!item.updatedAt) return 0;
+          const ms = new Date(item.updatedAt).getTime();
+          return Number.isFinite(ms) ? ms : 0;
+        };
 
         const freshItems = filteredItems.filter(
           (item) => now - updatedAtMs(item) <= maxAgeMs,
@@ -311,13 +314,15 @@ export class RatesService {
    * @returns A tuple where the first element is the median buy rate and the second element is the median sell rate.
    */
   private findMedianRate(data: Rate[]): [number, number] {
+    const isPositiveFinite = (rate: unknown): rate is number =>
+      typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
     const buyRates = data
       .map((item) => item.buyRate)
-      .filter((rate): rate is number => typeof rate === 'number')
+      .filter(isPositiveFinite)
       .sort((a, b) => a - b);
     const sellRates = data
       .map((item) => item.sellRate)
-      .filter((rate): rate is number => typeof rate === 'number')
+      .filter(isPositiveFinite)
       .sort((a, b) => a - b);
 
     return [this.median(buyRates), this.median(sellRates)];
